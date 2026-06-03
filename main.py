@@ -1,227 +1,312 @@
-import fitz
-import re
+import csv
 import json
-from collections import defaultdict
+import re
+from pathlib import Path
+
+import fitz
 
 TOP_RATIO = 0.15
 BOTTOM_RATIO = 0.15
+CHECKPOINT_INTERVAL = 20
 
-POSITION_TOLERANCE = 30
+OUTPUT_DIR = Path("output")
+OUTPUT_DIR.mkdir(exist_ok=True)
+
+CHECKPOINT_FILE = OUTPUT_DIR / "extraction_checkpoint.json"
+EVENTS_CSV_FILE = OUTPUT_DIR / "breakpoints.csv"
+REPORT_FILE = OUTPUT_DIR / "final_report.json"
+
+
+def save_json(data, path):
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
 
 
 def extract_candidates(pdf_path):
     doc = fitz.open(pdf_path)
 
-    pages = []
+    extraction = {
+        "pdf": str(pdf_path),
+        "page_count": len(doc),
+        "pages": []
+    }
 
-    for pdf_page_num, page in enumerate(doc, start=1):
+    total_pages = len(doc)
 
-        page_height = page.rect.height
+    for page_num, page in enumerate(doc, start=1):
+        height = page.rect.height
 
-        top_limit = page_height * TOP_RATIO
-        bottom_limit = page_height * (1 - BOTTOM_RATIO)
+        top_limit = height * TOP_RATIO
+        bottom_limit = height * (1 - BOTTOM_RATIO)
 
         candidates = []
 
-        words = page.get_text("words")
-
-        for word in words:
-            x0, y0, x1, y1, text, *_ = word
-
+        for _, y0, _, y1, text, *_ in page.get_text("words"):
             if not re.fullmatch(r"\d+", text):
                 continue
 
             center_y = (y0 + y1) / 2
 
-            if center_y <= top_limit:
-                region = "TOP"
-            elif center_y >= bottom_limit:
-                region = "BOTTOM"
-            else:
-                continue
+            if center_y <= top_limit or center_y >= bottom_limit:
+                candidates.append({
+                    "value": int(text),
+                    "y": round(center_y, 2)
+                })
 
-            candidates.append({
-                "value": int(text),
-                "region": region,
-                "x": round(x0, 1),
-                "y": round(y0, 1)
-            })
-
-        pages.append({
-            "pdf_page": pdf_page_num,
+        extraction["pages"].append({
+            "pdf_page": page_num,
             "candidates": candidates
         })
 
-    return pages
+        if page_num % CHECKPOINT_INTERVAL == 0:
+            save_json(extraction, CHECKPOINT_FILE)
+            print(f"[Checkpoint] {page_num}/{total_pages}")
+
+    save_json(extraction, CHECKPOINT_FILE)
+
+    return extraction
 
 
-def create_position_key(candidate):
-    return (
-        candidate["region"],
-        round(candidate["x"] / POSITION_TOLERANCE)
+def transition_score(prev, curr):
+    pv = prev["value"]
+    cv = curr["value"]
+
+    if pv is None and cv is None:
+        return -5
+
+    if pv is not None and cv is None:
+        return -25
+
+    if pv is None and cv is not None:
+        return 25
+
+    delta = cv - pv
+
+    if delta == 1:
+        score = 100
+    elif delta == 0:
+        score = -20
+    else:
+        score = -abs(delta)
+
+    y_diff = abs(curr["y"] - prev["y"])
+
+    if y_diff < 15:
+        score += 20
+    elif y_diff < 40:
+        score += 5
+    else:
+        score -= 10
+
+    return score
+
+
+def detect_page_numbers(extraction):
+    all_states = [
+        [{"value": None, "y": None}, *page["candidates"]]
+        for page in extraction["pages"]
+    ]
+
+    dp = [[0] * len(all_states[0])]
+    parent = [[None] * len(all_states[0])]
+
+    for page_idx in range(1, len(all_states)):
+        prev_states = all_states[page_idx - 1]
+        curr_states = all_states[page_idx]
+
+        scores = []
+        parents = []
+
+        for curr in curr_states:
+            best_score = float("-inf")
+            best_parent = None
+
+            for prev_idx, prev in enumerate(prev_states):
+                score = (
+                    dp[page_idx - 1][prev_idx]
+                    + transition_score(prev, curr)
+                )
+
+                if score > best_score:
+                    best_score = score
+                    best_parent = prev_idx
+
+            scores.append(best_score)
+            parents.append(best_parent)
+
+        dp.append(scores)
+        parent.append(parents)
+
+    current_idx = max(
+        range(len(dp[-1])),
+        key=lambda i: dp[-1][i]
     )
 
+    sequence = []
 
-def find_best_sequence(pages):
+    for page_idx in reversed(range(len(all_states))):
+        state = all_states[page_idx][current_idx]
 
-    groups = defaultdict(dict)
+        sequence.append({
+            "pdf_position": page_idx + 1,
+            "page_number": state["value"],
+            "y": state["y"]
+        })
 
-    for page in pages:
-        page_num = page["pdf_page"]
+        current_idx = parent[page_idx][current_idx]
 
-        for c in page["candidates"]:
-            key = create_position_key(c)
+        if current_idx is None:
+            break
 
-            groups[key][page_num] = c["value"]
-
-    best_score = -1
-    best_group = None
-    best_values = None
-
-    for key, values_by_page in groups.items():
-
-        pages_sorted = sorted(values_by_page.keys())
-
-        if len(pages_sorted) < 3:
-            continue
-
-        score = 0
-
-        previous_value = None
-
-        for page_num in pages_sorted:
-
-            current = values_by_page[page_num]
-
-            if previous_value is not None:
-
-                if current == previous_value + 1:
-                    score += 3
-
-                elif current == previous_value:
-                    score -= 1
-
-                else:
-                    score -= abs(current - previous_value)
-
-            previous_value = current
-
-        score += len(pages_sorted)
-
-        if score > best_score:
-            best_score = score
-            best_group = key
-            best_values = values_by_page
-
-    return best_group, best_values
+    return list(reversed(sequence))
 
 
-def validate_sequence(values_by_page):
-
-    pages_sorted = sorted(values_by_page.keys())
-
-    missing = []
-    duplicates = []
-    out_of_order = []
-
+def find_breakpoints(sequence):
+    events = []
     previous = None
 
-    for pdf_page in pages_sorted:
+    for row in sequence:
+        current = row["page_number"]
+        pos = row["pdf_position"]
 
-        current = values_by_page[pdf_page]
+        if current is None:
+            events.append({
+                "type": "NO_PAGE_NUMBER_PAGE",
+                "pdf_position": pos,
+                "previous": "",
+                "current": "",
+                "delta": "",
+                "inspect_from": max(1, pos - 2),
+                "inspect_to": pos + 2
+            })
+            continue
 
-        if previous is not None:
+        if previous is None:
+            previous = current
+            continue
 
-            expected = previous + 1
+        delta = current - previous
 
-            if current == previous:
-                duplicates.append({
-                    "pdf_page": pdf_page,
-                    "value": current
-                })
+        if delta == 0:
+            events.append({
+                "type": "DUPLICATE_PAGE_NUMBER",
+                "pdf_position": pos,
+                "previous": previous,
+                "current": current,
+                "delta": delta,
+                "inspect_from": max(1, pos - 2),
+                "inspect_to": pos + 2
+            })
 
-            elif current < previous:
-                out_of_order.append({
-                    "pdf_page": pdf_page,
-                    "previous": previous,
-                    "current": current
-                })
-
-            elif current > expected:
-
-                for m in range(expected, current):
-                    missing.append(m)
+        elif delta != 1:
+            events.append({
+                "type": "NUMBERING_JUMP",
+                "pdf_position": pos,
+                "previous": previous,
+                "current": current,
+                "delta": delta,
+                "inspect_from": max(1, pos - 2),
+                "inspect_to": pos + 2
+            })
 
         previous = current
 
-    return {
-        "is_sequential":
-            len(missing) == 0 and
-            len(duplicates) == 0 and
-            len(out_of_order) == 0,
+    return events
 
-        "missing_pages": missing,
-        "duplicate_pages": duplicates,
-        "out_of_order_pages": out_of_order
+
+def write_breakpoints_csv(events):
+    with open(
+        EVENTS_CSV_FILE,
+        "w",
+        newline="",
+        encoding="utf-8"
+    ) as f:
+
+        writer = csv.DictWriter(
+            f,
+            fieldnames=[
+                "type",
+                "pdf_position",
+                "previous",
+                "current",
+                "delta",
+                "inspect_from",
+                "inspect_to"
+            ]
+        )
+
+        writer.writeheader()
+
+        for event in events:
+            writer.writerow(event)
+
+
+def build_report(extraction, sequence, events):
+    numbers = [
+        row["page_number"]
+        for row in sequence
+        if row["page_number"] is not None
+    ]
+
+    report = {
+        "pdf": extraction["pdf"],
+        "page_count": extraction["page_count"],
+        "detected_page_number_range": {
+            "start": min(numbers) if numbers else None,
+            "end": max(numbers) if numbers else None
+        },
+        "event_count": len(events),
+        "events": events
     }
+
+    save_json(report, REPORT_FILE)
+
+    return report
 
 
 def analyze_pdf(pdf_path):
+    extraction = extract_candidates(pdf_path)
 
-    pages = extract_candidates(pdf_path)
+    sequence = detect_page_numbers(extraction)
 
-    group, values_by_page = find_best_sequence(pages)
+    events = find_breakpoints(sequence)
 
-    if values_by_page is None:
-        raise Exception(
-            "Could not identify a page numbering sequence."
-        )
+    write_breakpoints_csv(events)
 
-    validation = validate_sequence(values_by_page)
+    report = build_report(
+        extraction,
+        sequence,
+        events
+    )
 
-    detected_values = [
-        values_by_page[p]
-        for p in sorted(values_by_page.keys())
-    ]
-
-    result = {
-        "pdf": pdf_path,
-        "detected_page_number_sequence": {
-            "region": group[0],
-            "position_bucket": group[1],
-            "first_page_number": detected_values[0],
-            "last_page_number": detected_values[-1],
-            "pages_detected": len(detected_values)
-        },
-        "validation": validation,
-        "pages": pages
-    }
-
-    return result
+    return report
 
 
 if __name__ == "__main__":
+    PDF_FILE = "1897-5593V33I1.pdf"
 
-    pdf_file = "document.pdf"
+    report = analyze_pdf(PDF_FILE)
 
-    result = analyze_pdf(pdf_file)
+    print("\n" + "=" * 60)
+    print("PDF MERGE VALIDATION")
+    print("=" * 60)
+
+    print(f"Pages: {report['page_count']}")
+
+    rng = report["detected_page_number_range"]
 
     print(
-        json.dumps(
-            result,
-            indent=2
-        )
+        f"Detected Numbering: "
+        f"{rng['start']} → {rng['end']}"
     )
 
-    with open(
-        "page_sequence_report.json",
-        "w",
-        encoding="utf-8"
-    ) as f:
-        json.dump(
-            result,
-            f,
-            indent=2
-        )
+    print(f"Events Found: {report['event_count']}")
 
-    print("\nReport written to page_sequence_report.json")
+    print(f"\nBreakpoints CSV: {EVENTS_CSV_FILE}")
+    print(f"Report JSON: {REPORT_FILE}")
+
+    if report["events"]:
+        print("\nFirst 20 events:\n")
+
+        for event in report["events"][:20]:
+            print(event)
