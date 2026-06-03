@@ -214,6 +214,25 @@ def find_breakpoints(sequence):
     return events
 
 
+def write_sequence_csv(sequence):
+    with open(
+        OUTPUT_DIR / "page_number_sequence.csv",
+        "w",
+        newline="",
+        encoding="utf-8"
+    ) as f:
+
+        writer = csv.DictWriter(
+            f,
+            fieldnames=["pdf_position", "page_number", "y"]
+        )
+
+        writer.writeheader()
+
+        for row in sequence:
+            writer.writerow(row)
+
+
 def write_breakpoints_csv(events):
     with open(
         EVENTS_CSV_FILE,
@@ -268,6 +287,8 @@ def analyze_pdf(pdf_path):
     extraction = extract_candidates(pdf_path)
 
     sequence = detect_page_numbers(extraction)
+
+    write_sequence_csv(sequence)
 
     events = find_breakpoints(sequence)
 
