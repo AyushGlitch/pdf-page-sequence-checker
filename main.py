@@ -5,8 +5,10 @@ from pathlib import Path
 
 import fitz
 
-TOP_RATIO = 0.15
-BOTTOM_RATIO = 0.15
+TARGET_PAGE = 21
+
+TOP_RATIO = 0.10
+BOTTOM_RATIO = 0.10
 CHECKPOINT_INTERVAL = 20
 
 OUTPUT_DIR = Path("output")
@@ -42,14 +44,32 @@ def extract_candidates(pdf_path):
         candidates = []
 
         for _, y0, _, y1, text, *_ in page.get_text("words"):
-            if not re.fullmatch(r"\d+", text):
+
+            normalized = re.sub(r"\s+", "", text)
+
+            m = re.fullmatch(
+                r"[\[\](){}<>|:;.,-]{0,2}(\d+)[\[\](){}<>|:;.,-]{0,2}",
+                normalized
+            )
+
+            if page_num == TARGET_PAGE:
+                print(
+                    f"raw={repr(text)} "
+                    f"normalized={repr(normalized)} "
+                    f"match={m.group(1) if m else None} "
+                    f"y={y0:.1f}"
+                )
+
+            if not m:
                 continue
+
+            value = int(m.group(1))
 
             center_y = (y0 + y1) / 2
 
             if center_y <= top_limit or center_y >= bottom_limit:
                 candidates.append({
-                    "value": int(text),
+                    "value": value,
                     "y": round(center_y, 2)
                 })
 
@@ -240,6 +260,27 @@ def write_breakpoints_csv(events):
         for event in events:
             writer.writerow(event)
 
+def write_sequence_csv(sequence):
+    with open(
+        OUTPUT_DIR / "page_number_sequence.csv",
+        "w",
+        newline="",
+        encoding="utf-8"
+    ) as f:
+
+        writer = csv.DictWriter(
+            f,
+            fieldnames=[
+                "pdf_position",
+                "page_number",
+                "y"
+            ]
+        )
+
+        writer.writeheader()
+
+        for row in sequence:
+            writer.writerow(row)
 
 def build_report(extraction, sequence, events):
     numbers = [
@@ -269,6 +310,8 @@ def analyze_pdf(pdf_path):
 
     sequence = detect_page_numbers(extraction)
 
+    write_sequence_csv(sequence)
+
     events = find_breakpoints(sequence)
 
     write_breakpoints_csv(events)
@@ -283,7 +326,7 @@ def analyze_pdf(pdf_path):
 
 
 if __name__ == "__main__":
-    PDF_FILE = "1897-5593V33I1.pdf"
+    PDF_FILE = "2021 ISSUE 5.pdf"
 
     report = analyze_pdf(PDF_FILE)
 
@@ -304,6 +347,7 @@ if __name__ == "__main__":
 
     print(f"\nBreakpoints CSV: {EVENTS_CSV_FILE}")
     print(f"Report JSON: {REPORT_FILE}")
+    print(f"Page Number Sequence CSV: {OUTPUT_DIR / 'page_number_sequence.csv'}")
 
     if report["events"]:
         print("\nFirst 20 events:\n")
