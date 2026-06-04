@@ -42,6 +42,8 @@ def extract_candidates(pdf_path):
         candidates = []
 
         for _, y0, _, y1, text, *_ in page.get_text("words"):
+            text = text.strip()
+
             if not re.fullmatch(r"\d+", text):
                 continue
 
@@ -304,7 +306,7 @@ def analyze_pdf(pdf_path):
 
 
 if __name__ == "__main__":
-    PDF_FILE = "1897-5593V33I1.pdf"
+    PDF_FILE = "2021 ISSUE 4.pdf"
 
     report = analyze_pdf(PDF_FILE)
 
