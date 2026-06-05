@@ -5,16 +5,15 @@ from pathlib import Path
 
 import fitz
 
+import PySimpleGUI as sg
+
+
 TOP_RATIO = 0.15
 BOTTOM_RATIO = 0.15
 CHECKPOINT_INTERVAL = 20
 
-OUTPUT_DIR = Path("output")
-OUTPUT_DIR.mkdir(exist_ok=True)
-
-CHECKPOINT_FILE = OUTPUT_DIR / "extraction_checkpoint.json"
-EVENTS_CSV_FILE = OUTPUT_DIR / "breakpoints.csv"
-REPORT_FILE = OUTPUT_DIR / "final_report.json"
+BASE_OUTPUT_DIR = Path("output")
+BASE_OUTPUT_DIR.mkdir(exist_ok=True)
 
 
 def save_json(data, path):
@@ -22,7 +21,7 @@ def save_json(data, path):
         json.dump(data, f, indent=2, ensure_ascii=False)
 
 
-def extract_candidates(pdf_path):
+def extract_candidates(pdf_path, checkpoint_file):
     doc = fitz.open(pdf_path)
 
     extraction = {
@@ -61,10 +60,10 @@ def extract_candidates(pdf_path):
         })
 
         if page_num % CHECKPOINT_INTERVAL == 0:
-            save_json(extraction, CHECKPOINT_FILE)
+            save_json(extraction, checkpoint_file)
             print(f"[Checkpoint] {page_num}/{total_pages}")
 
-    save_json(extraction, CHECKPOINT_FILE)
+    save_json(extraction, checkpoint_file)
 
     return extraction
 
@@ -216,9 +215,9 @@ def find_breakpoints(sequence):
     return events
 
 
-def write_sequence_csv(sequence):
+def write_sequence_csv(sequence, output_dir):
     with open(
-        OUTPUT_DIR / "page_number_sequence.csv",
+        output_dir / "page_number_sequence.csv",
         "w",
         newline="",
         encoding="utf-8"
@@ -235,9 +234,9 @@ def write_sequence_csv(sequence):
             writer.writerow(row)
 
 
-def write_breakpoints_csv(events):
+def write_breakpoints_csv(events, events_csv_file):
     with open(
-        EVENTS_CSV_FILE,
+        events_csv_file,
         "w",
         newline="",
         encoding="utf-8"
@@ -262,7 +261,7 @@ def write_breakpoints_csv(events):
             writer.writerow(event)
 
 
-def build_report(extraction, sequence, events):
+def build_report(extraction, sequence, events, report_file):
     numbers = [
         row["page_number"]
         for row in sequence
@@ -280,56 +279,133 @@ def build_report(extraction, sequence, events):
         "events": events
     }
 
-    save_json(report, REPORT_FILE)
+    save_json(report, report_file)
 
     return report
 
 
 def analyze_pdf(pdf_path):
-    extraction = extract_candidates(pdf_path)
+    pdf_path = Path(pdf_path)
+
+    output_dir = BASE_OUTPUT_DIR / pdf_path.stem
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    checkpoint_file = output_dir / "extraction_checkpoint.json"
+    events_csv_file = output_dir / "breakpoints.csv"
+    report_file = output_dir / "final_report.json"
+
+    extraction = extract_candidates(
+        pdf_path,
+        checkpoint_file
+    )
 
     sequence = detect_page_numbers(extraction)
 
-    write_sequence_csv(sequence)
+    write_sequence_csv(
+        sequence,
+        output_dir
+    )
 
     events = find_breakpoints(sequence)
 
-    write_breakpoints_csv(events)
+    write_breakpoints_csv(
+        events,
+        events_csv_file
+    )
 
     report = build_report(
         extraction,
         sequence,
-        events
+        events,
+        report_file
     )
 
-    return report
+    return report, output_dir
 
+
+def select_pdfs():
+    layout = [
+        [sg.Text("Select input type")],
+        [
+            sg.Button("Single PDF"),
+            sg.Button("PDF Folder"),
+            sg.Button("Exit")
+        ]
+    ]
+
+    window = sg.Window(
+        "PDF Analyzer",
+        layout,
+        finalize=True
+    )
+
+    event, values = window.read()
+    window.close()
+
+    if event == "Single PDF":
+        pdf_file = sg.popup_get_file(
+            "Select PDF",
+            file_types=(("PDF Files", "*.pdf"),)
+        )
+
+        if pdf_file:
+            return [Path(pdf_file)]
+
+    elif event == "PDF Folder":
+        folder = sg.popup_get_folder(
+            "Select Folder"
+        )
+
+        if folder:
+            return sorted(
+                Path(folder).glob("*.pdf")
+            )
+
+    return []
+    
 
 if __name__ == "__main__":
-    PDF_FILE = "2021 ISSUE 4.pdf"
 
-    report = analyze_pdf(PDF_FILE)
+    pdf_files = select_pdfs()
 
-    print("\n" + "=" * 60)
-    print("PDF MERGE VALIDATION")
-    print("=" * 60)
+    if not pdf_files:
+        print("No PDFs selected.")
+        exit()
 
-    print(f"Pages: {report['page_count']}")
+    print(f"\nFound {len(pdf_files)} PDF(s)\n")
 
-    rng = report["detected_page_number_range"]
+    for pdf_file in pdf_files:
 
-    print(
-        f"Detected Numbering: "
-        f"{rng['start']} → {rng['end']}"
+        print("\n" + "=" * 80)
+        print(f"Processing: {pdf_file.name}")
+        print("=" * 80)
+
+        try:
+            report, output_dir = analyze_pdf(pdf_file)
+
+            rng = report["detected_page_number_range"]
+
+            print(f"Pages: {report['page_count']}")
+            print(
+                f"Detected Numbering: "
+                f"{rng['start']} → {rng['end']}"
+            )
+            print(
+                f"Events Found: "
+                f"{report['event_count']}"
+            )
+            print(
+                f"Output Folder: "
+                f"{output_dir}"
+            )
+
+        except Exception as e:
+            print(
+                f"Failed: {pdf_file.name}"
+            )
+            print(str(e))
+
+    sg.popup(
+        "Completed",
+        f"Processed {len(pdf_files)} PDF(s)."
     )
-
-    print(f"Events Found: {report['event_count']}")
-
-    print(f"\nBreakpoints CSV: {EVENTS_CSV_FILE}")
-    print(f"Report JSON: {REPORT_FILE}")
-
-    if report["events"]:
-        print("\nFirst 20 events:\n")
-
-        for event in report["events"][:20]:
-            print(event)
