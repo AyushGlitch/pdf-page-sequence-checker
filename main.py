@@ -5,7 +5,8 @@ from pathlib import Path
 
 import fitz
 
-import PySimpleGUI as sg
+import tkinter as tk
+from tkinter import filedialog, messagebox
 
 
 TOP_RATIO = 0.15
@@ -323,53 +324,46 @@ def analyze_pdf(pdf_path):
     return report, output_dir
 
 
-def select_pdfs():
-    layout = [
-        [sg.Text("Select input type")],
-        [
-            sg.Button("Single PDF"),
-            sg.Button("PDF Folder"),
-            sg.Button("Exit")
-        ]
-    ]
+def select_input():
+    root = tk.Tk()
+    root.withdraw()
 
-    window = sg.Window(
-        "PDF Analyzer",
-        layout,
-        finalize=True
+    choice = messagebox.askyesno(
+        "Select Input",
+        "Click YES to select a folder.\n"
+        "Click NO to select a single PDF."
     )
 
-    event, values = window.read()
-    window.close()
-
-    if event == "Single PDF":
-        pdf_file = sg.popup_get_file(
-            "Select PDF",
-            file_types=(("PDF Files", "*.pdf"),)
+    if choice:
+        folder = filedialog.askdirectory(
+            title="Select Folder Containing PDFs"
         )
 
-        if pdf_file:
-            return [Path(pdf_file)]
+        if not folder:
+            return []
 
-    elif event == "PDF Folder":
-        folder = sg.popup_get_folder(
-            "Select Folder"
+        return sorted(
+            Path(folder).glob("*.pdf")
         )
 
-        if folder:
-            return sorted(
-                Path(folder).glob("*.pdf")
-            )
+    else:
+        file = filedialog.askopenfilename(
+            title="Select PDF",
+            filetypes=[("PDF Files", "*.pdf")]
+        )
 
-    return []
+        if not file:
+            return []
+
+        return [Path(file)]
     
 
 if __name__ == "__main__":
 
-    pdf_files = select_pdfs()
+    pdf_files = select_input()
 
     if not pdf_files:
-        print("No PDFs selected.")
+        print("No PDF selected.")
         exit()
 
     print(f"\nFound {len(pdf_files)} PDF(s)\n")
@@ -385,15 +379,20 @@ if __name__ == "__main__":
 
             rng = report["detected_page_number_range"]
 
-            print(f"Pages: {report['page_count']}")
+            print(
+                f"Pages: {report['page_count']}"
+            )
+
             print(
                 f"Detected Numbering: "
                 f"{rng['start']} → {rng['end']}"
             )
+
             print(
                 f"Events Found: "
                 f"{report['event_count']}"
             )
+
             print(
                 f"Output Folder: "
                 f"{output_dir}"
@@ -405,7 +404,4 @@ if __name__ == "__main__":
             )
             print(str(e))
 
-    sg.popup(
-        "Completed",
-        f"Processed {len(pdf_files)} PDF(s)."
-    )
+    print("\nAll PDFs processed.")
